@@ -1,0 +1,6 @@
+SpeechRecognition==3.8.1
+gTTS==2.3.0
+sounddevice==0.4.6
+soundfile==0.12.1
+numpy==1.22.0
+scipy==1.10.1
