@@ -1,70 +1,50 @@
-import speech_recognition as sr
 import os
 import re
-import time
-import tempfile
-import pygame
-import requests
-import subprocess
 import shutil
-import io
-from pygame import mixer
+import subprocess
+import tempfile
+
+import pygame
+import speech_recognition as sr
 from dotenv import load_dotenv
 
 from navigation import Navigation
 
 load_dotenv()
 
+
 class VoiceAssistant:
-    def __init__(self):
-        # Initialize recognizer and translator
+    def __init__(self) -> None:
         self.recognizer = sr.Recognizer()
         self.destination = ""
         self.start_location = ""
         self.emergency_contact = ""
-        self.language = 'en'
+        self.language = "en"
         self.current_route = None
 
-        # Initialize pygame mixer
         pygame.mixer.init()
 
-        # Load API key from environment
-        self.murf_api_key = os.getenv('MURF_API_KEY')
-        if not self.murf_api_key:
-            raise ValueError("MURF_API_KEY not found in environment variables")
-
-        # Debug: Print the API key to verify it's loaded
-        print(f"API Key: {self.murf_api_key[:5]}...{self.murf_api_key[-5:]}")
-
-        # Murf API Configuration
-        self.murf_headers = {
-            "api-key": self.murf_api_key,
-            "Content-Type": "application/json"
-        }
-        self.voice_id = "Matthew"  # US English voice
-        self.model = "FALCON"
-        self.multi_native_locale = "en-US"
-
-        # Navigation helper
         self.navigator = Navigation()
 
-        # Piper configuration (offline TTS)
-        self.piper_model_path = os.getenv('PIPER_MODEL_PATH')
-        self.piper_binary = os.getenv('PIPER_BIN', 'piper')
-        self.piper_speaker = os.getenv('PIPER_SPEAKER')
-        self.piper_length_scale = float(os.getenv('PIPER_LENGTH_SCALE', 1.0))
+        self.piper_model_path = os.getenv("PIPER_MODEL_PATH")
+        self.piper_binary = os.getenv("PIPER_BIN", "piper")
+        self.piper_speaker = os.getenv("PIPER_SPEAKER")
+        self.piper_length_scale = float(os.getenv("PIPER_LENGTH_SCALE", 1.0))
         self.piper_enabled = (
             bool(self.piper_model_path)
             and os.path.exists(self.piper_model_path)
-            and shutil.which(self.piper_binary) is not None
+            and shutil.which(self.piper_binary)
         )
 
         if self.piper_enabled:
-            print(f"Piper TTS enabled (model: {os.path.basename(self.piper_model_path)})")
+            print(
+                f"Piper TTS enabled (model: {os.path.basename(self.piper_model_path)})"
+            )
         else:
-            print("Piper TTS disabled (set PIPER_MODEL_PATH and ensure Piper binary is installed)")
+            raise ValueError(
+                "Piper TTS disabled. Set PIPER_MODEL_PATH and ensure Piper binary exists."
+            )
 
-        # Configure recognizer settings
         self.recognizer.energy_threshold = 3000
         self.recognizer.dynamic_energy_threshold = True
         self.recognizer.pause_threshold = 0.6
@@ -85,74 +65,32 @@ class VoiceAssistant:
         }
         return " ".join(digit_words.get(ch, ch) for ch in digits)
 
-    def speak(self, text, lang=None):
-        """Convert text to speech using Piper (preferred) or Murf"""
+    @staticmethod
+    def _extract_correction_text(response: str) -> str | None:
+        if not response:
+            return None
+        cleaned = response.strip()
+        lower = cleaned.lower()
+        negatives = [
+            "no",
+            "nope",
+            "nah",
+            "not",
+            "wrong",
+            "incorrect",
+            "that's wrong",
+        ]
+        for marker in negatives:
+            if lower.startswith(marker):
+                remainder = cleaned[len(marker):].lstrip(" ,.:;-")
+                return remainder or None
+        return None
+
+    def speak(self, text: str, lang: str | None = None) -> None:
         if not text:
             return
 
-        print(f"Assistant: {text}")
-
-        # Try Piper first for low-latency, offline playback
-        if self.piper_enabled:
-            try:
-                self._speak_with_piper(text)
-                return
-            except Exception as piper_error:
-                print(f"Piper TTS failed ({piper_error}). Falling back to Murf.")
-
-        # Fallback to Murf cloud TTS
-        try:
-            payload = {
-                "text": text,
-                "voiceId": self.voice_id,
-                "model": self.model,
-                "multiNativeLocale": "en-US"
-            }
-
-            print(f"Sending request to Murf API with payload: {payload}")
-
-            with requests.post(
-                "https://api.murf.ai/v1/speech/stream",
-                json=payload,
-                headers=self.murf_headers,
-                stream=True
-            ) as response:
-                if response.status_code == 200:
-                    audio_buffer = io.BytesIO()
-                    for chunk in response.iter_content(chunk_size=4096):
-                        if chunk:
-                            audio_buffer.write(chunk)
-
-                    audio_buffer.seek(0)
-
-                    try:
-                        sound = mixer.Sound(audio_buffer)
-                        sound.play()
-                        while mixer.get_busy():
-                            pygame.time.Clock().tick(10)
-                    except Exception as e:
-                        print(f"Error playing audio: {e}")
-                        with tempfile.NamedTemporaryFile(delete=False, suffix='.mp3') as f:
-                            f.write(audio_buffer.getvalue())
-                            temp_file = f.name
-                        try:
-                            os.system(f'start {temp_file}')
-                            time.sleep(2)
-                        finally:
-                            try:
-                                os.unlink(temp_file)
-                            except:
-                                pass
-                else:
-                    print(f"Murf API Error: {response.status_code} - {response.text}")
-                    self._fallback_tts(text)
-
-        except Exception as e:
-            print(f"Error in speak(): {e}")
-            self._fallback_tts(text)
-        finally:
-            if 'audio_buffer' in locals():
-                audio_buffer.close()
+        self._speak_with_piper(text)
 
     def _deliver_route_summary(self, route: dict) -> None:
         summary = route.get("summary", {})
@@ -227,9 +165,6 @@ class VoiceAssistant:
                 check=True
             )
 
-            if completed.stderr:
-                print(completed.stderr.decode('utf-8', errors='ignore'))
-
             self._play_audio(output_path)
         finally:
             try:
@@ -246,25 +181,6 @@ class VoiceAssistant:
                 pygame.time.Clock().tick(10)
         except Exception as e:
             print(f"Audio playback error: {e}")
-
-    def _fallback_tts(self, text):
-        """Fallback to gTTS if Murf fails"""
-        try:
-            from gtts import gTTS
-            tts = gTTS(text=text, lang=self.language, slow=False)
-            with tempfile.NamedTemporaryFile(delete=False, suffix='.mp3') as fp:
-                temp_filename = fp.name
-                tts.save(temp_filename)
-            
-            self._play_audio(temp_filename)
-            # Add delay before cleanup
-            time.sleep(0.5)
-            try:
-                os.unlink(temp_filename)
-            except:
-                pass
-        except Exception as e:
-            print(f"Fallback TTS failed: {e}")
 
     def listen(self, prompt=None, timeout=5, phrase_time_limit=4):
         """Listen for speech and convert it to text"""
@@ -303,15 +219,25 @@ class VoiceAssistant:
             if response:
                 self.destination = response
                 self.speak(f"I heard: {response}. Is that correct?")
-                confirm = self.listen(timeout=4, phrase_time_limit=2)
-                if confirm and any(word in confirm for word in ["yes", "correct", "right", "that's right"]):
-                    self.speak(f"Great! I've set the destination to {response}.")
-                    return response
-                elif confirm and any(word in confirm for word in ["no", "wrong", "incorrect"]):
-                    self.speak("I'm sorry about that. Let's try again.")
-                else:
-                    self.speak("I'm not sure I understood. Let me ask again.")
-                    return self.get_destination()
+                confirm = self.listen(timeout=4, phrase_time_limit=3)
+                if not confirm:
+                    self.speak("I didn't catch that. Could you repeat the confirmation?")
+                    continue
+
+                if any(word in confirm for word in ["yes", "correct", "right", "that's right", "yeah", "sure"]):
+                    self.speak(f"Great! I've set the destination to {self.destination}.")
+                    return self.destination
+
+                if any(word in confirm for word in ["no", "wrong", "incorrect", "nah", "nope"]):
+                    correction = self._extract_correction_text(confirm)
+                    if correction:
+                        self.destination = correction
+                        self.speak(f"Thanks! I've updated the destination to {correction}.")
+                        return self.destination
+                    self.speak("No problem. Please tell me the correct destination.")
+                    continue
+
+                self.speak("I'm not sure I understood. Please tell me again where you'd like to go.")
 
     def get_start_location(self):
         """Capture the user's starting point."""
@@ -321,15 +247,25 @@ class VoiceAssistant:
             if response:
                 self.start_location = response
                 self.speak(f"I heard: {response}. Is that correct?")
-                confirm = self.listen(timeout=4, phrase_time_limit=2)
-                if confirm and any(word in confirm for word in ["yes", "correct", "right", "that's right"]):
-                    self.speak(f"Great! I'll use {response} as your starting point.")
-                    return response
-                elif confirm and any(word in confirm for word in ["no", "wrong", "incorrect"]):
-                    self.speak("No worries, let's try the starting point again.")
-                else:
-                    self.speak("I'm not sure I understood. Let me ask again.")
-                    return self.get_start_location()
+                confirm = self.listen(timeout=4, phrase_time_limit=3)
+                if not confirm:
+                    self.speak("I didn't catch that. Could you confirm again?")
+                    continue
+
+                if any(word in confirm for word in ["yes", "correct", "right", "that's right", "yeah", "sure"]):
+                    self.speak(f"Great! I'll use {self.start_location} as your starting point.")
+                    return self.start_location
+
+                if any(word in confirm for word in ["no", "wrong", "incorrect", "nah", "nope"]):
+                    correction = self._extract_correction_text(confirm)
+                    if correction:
+                        self.start_location = correction
+                        self.speak(f"Thanks! Updated the starting point to {correction}.")
+                        return self.start_location
+                    self.speak("Got it. Please tell me where you're starting from.")
+                    continue
+
+                self.speak("I'm not sure I understood. Please say the starting location again.")
 
     def get_emergency_contact(self):
         """Have a natural conversation to get emergency contact"""
@@ -343,15 +279,28 @@ class VoiceAssistant:
                     self.emergency_contact = f"+91{digits}"
                     spelled = self._spell_digits(digits)
                     self.speak(f"I heard: {spelled}. Is this correct?")
-                    confirm = self.listen(timeout=4, phrase_time_limit=2)
-                    if confirm and any(word in confirm for word in ["yes", "correct", "right"]):
+                    confirm = self.listen(timeout=4, phrase_time_limit=3)
+                    if not confirm:
+                        self.speak("I didn't catch that. Could you confirm the number again?")
+                        continue
+
+                    if any(word in confirm for word in ["yes", "correct", "right", "yeah", "sure"]):
                         self.speak(f"Thank you! I've saved the emergency contact as {spelled}.")
                         return self.emergency_contact
-                    elif confirm and any(word in confirm for word in ["no", "wrong"]):
-                        self.speak("I'm sorry about that. Let's try again.")
-                    else:
-                        self.speak("I didn't catch that. Let me ask again.")
-                        return self.get_emergency_contact()
+
+                    if any(word in confirm for word in ["no", "wrong", "incorrect", "nah", "nope"]):
+                        correction = self._extract_correction_text(confirm)
+                        if correction:
+                            corrected_digits = re.sub(r"\\D", "", correction)
+                            if len(corrected_digits) == 10:
+                                self.emergency_contact = f"+91{corrected_digits}"
+                                spelled = self._spell_digits(corrected_digits)
+                                self.speak(f"Great, I've updated the number to {spelled}.")
+                                return self.emergency_contact
+                        self.speak("No problem. Please say the correct number.")
+                        continue
+
+                    self.speak("I didn't catch that. Please confirm the number again.")
                 else:
                     if digits:
                         self.speak(
@@ -381,7 +330,7 @@ if __name__ == '__main__':
     try:
         print("Initializing voice assistant... (Press Ctrl+C to exit)")
         assistant = VoiceAssistant()
-        assistant.run()  # This will run the full assistant
+        assistant.run()  
     except KeyboardInterrupt:
         print("\nGoodbye!")
     except Exception as e:

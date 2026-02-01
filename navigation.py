@@ -61,7 +61,7 @@ class Navigation:
 
         attempts = []
         if self.locationiq_key:
-            base_params = {
+            liq_params = {
                 "key": self.locationiq_key,
                 "q": place_name,
                 "format": "json",
@@ -70,22 +70,22 @@ class Navigation:
             }
             attempts.append((
                 "https://us1.locationiq.com/v1/search",
-                {**base_params, "viewbox": self.LOCAL_VIEWBOX, "bounded": 1}
+                {**liq_params, "viewbox": self.LOCAL_VIEWBOX, "bounded": 1}
             ))
-            attempts.append(("https://us1.locationiq.com/v1/search", base_params))
-        else:
-            base_params = {
-                "q": place_name,
-                "format": "json",
-                "limit": 1,
-                "addressdetails": 0,
-                "countrycodes": "in",
-            }
-            attempts.append((
-                "https://nominatim.openstreetmap.org/search",
-                {**base_params, "viewbox": self.LOCAL_VIEWBOX, "bounded": 1}
-            ))
-            attempts.append(("https://nominatim.openstreetmap.org/search", base_params))
+            attempts.append(("https://us1.locationiq.com/v1/search", liq_params))
+
+        nominatim_params = {
+            "q": place_name,
+            "format": "json",
+            "limit": 1,
+            "addressdetails": 0,
+            "countrycodes": "in",
+        }
+        attempts.append((
+            "https://nominatim.openstreetmap.org/search",
+            {**nominatim_params, "viewbox": self.LOCAL_VIEWBOX, "bounded": 1}
+        ))
+        attempts.append(("https://nominatim.openstreetmap.org/search", nominatim_params))
 
         data: List[Dict[str, str]] = []
         last_error: Optional[Exception] = None
@@ -130,11 +130,14 @@ class Navigation:
         summary = self._extract_summary(route_data)
         steps = self.generate_steps(route_data)
 
+        geometry = route_data["routes"][0].get("geometry")
+
         return {
             "start": start,
             "destination": destination,
             "summary": summary,
             "steps": steps,
+            "geometry": geometry,
         }
 
     def generate_steps(self, route: Dict) -> List[Dict[str, object]]:
@@ -194,7 +197,9 @@ class Navigation:
             "coordinates": [
                 [start["lon"], start["lat"]],
                 [destination["lon"], destination["lat"]],
-            ]
+            ],
+            "instructions": True,
+            "geometry": True,
         }
         headers = {
             "Authorization": self.ors_api_key,
